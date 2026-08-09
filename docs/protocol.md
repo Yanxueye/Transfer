@@ -60,4 +60,59 @@ The reconstructed file is published only after its complete SHA-256 matches `bun
 ## Evolution
 
 Version 1 has no `encoding_id`; it always means the bounded GF(2) code above. A future incompatible header supporting RaptorQ will use a new protocol version. QR/video codecs remain outside this protocol and can change without changing frame semantics.
+# Project2One color-grid transport
+
+The color-grid transport is an alternative visual layer. It carries the same
+binary `TransportFrame` used by QR mode, so the archive, FEC, resume, and final
+SHA-256 rules are unchanged.
+
+## Layout
+
+- The video frame is divided into centered, fixed-size square cells.
+- Supported palettes contain four colors (2 bits/cell) or eight colors
+  (3 bits/cell).
+- The first `palette_size * 3` cells contain three ordered copies of every
+  palette entry. The decoder uses these samples to calibrate colors after
+  RGB/YUV conversion.
+- Remaining cells contain the packet bitstream in row-major, most-significant-
+  bit-first order. Unused cells are zero.
+
+The decoder initially tries the supported cell sizes and palette depths against
+the packet magic. Once a valid packet is found, that layout is reused for the
+remaining frames.
+
+## Packet
+
+The big-endian color packet header is `>4sBBBBII`:
+
+| Field | Size | Meaning |
+| --- | ---: | --- |
+| magic | 4 | `P2OC` |
+| version | 1 | Color transport version, currently `1` |
+| color_bits | 1 | `2` or `3` |
+| cell_size | 1 | Cell edge length in pixels |
+| flags | 1 | Must currently be zero |
+| payload_size | 4 | Binary `TransportFrame` byte length |
+| sequence | 4 | Monotonic video-frame number |
+
+The header is followed by the binary `TransportFrame` and a big-endian CRC32
+over header plus payload. A color-packet CRC failure or the inner transport CRC
+failure makes the entire frame an erasure; it is never passed to the FEC
+receiver.
+
+## Capacity and bandwidth
+
+For a video of `W x H`, cell edge `C`, and `B` bits/cell:
+
+```text
+columns       = floor(W / C)
+rows          = floor(H / C)
+raw bytes     = floor((columns * rows - 3 * 2^B) * B / 8)
+symbol bytes  = min(60000, raw bytes - color header - CRC - transport header)
+source rate   ~= symbol bytes * FPS / (1 + redundancy)
+```
+
+The video bitrate is a separate constraint: raising the logical source rate
+without allocating enough codec bitrate will turn more frames into erasures.
+The CLI therefore exposes both `--target-throughput` and `--video-bitrate`.
 

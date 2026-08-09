@@ -122,7 +122,18 @@ class _OpenCvWriter:
 
 
 class _FfmpegWriter:
-    def __init__(self, output: Path, codec: str, fps: float, size: tuple[int, int]):
+    def __init__(
+        self,
+        output: Path,
+        codec: str,
+        fps: float,
+        size: tuple[int, int],
+        *,
+        crf: int = 4,
+        preset: str = "medium",
+        level: str = "4.0",
+        bitrate: str | None = None,
+    ):
         executable = shutil.which("ffmpeg")
         if not executable:
             raise ProtocolError("FFmpeg is required for the selected video codec")
@@ -146,13 +157,13 @@ class _FfmpegWriter:
             "-c:v",
             codec,
             "-preset",
-            "medium",
+            preset,
             "-crf",
-            "4",
+            str(crf),
             "-profile:v",
             "high",
             "-level:v",
-            "4.0",
+            level,
             "-g",
             "1",
             "-bf",
@@ -163,8 +174,12 @@ class _FfmpegWriter:
             "avc1",
             "-movflags",
             "+faststart",
-            str(output),
         ]
+        if bitrate:
+            command.extend(
+                ["-maxrate", bitrate, "-bufsize", bitrate]
+            )
+        command.append(str(output))
         self._process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -176,8 +191,20 @@ class _FfmpegWriter:
         if self._process.stdin is None:
             raise ProtocolError("FFmpeg video pipe is closed")
         try:
-            self._process.stdin.write(frame.tobytes())
-        except BrokenPipeError as exc:
+            # Keep individual Windows pipe writes bounded. A single 4K BGR frame is
+            # about 25 MiB and can otherwise intermittently fail with EINVAL.
+            data = memoryview(frame).cast("B")
+            offset = 0
+            chunk_size = 4 * 1024 * 1024
+            while offset < len(data):
+                written = self._process.stdin.write(data[offset : offset + chunk_size])
+                if not written:
+                    raise BrokenPipeError("FFmpeg accepted zero bytes")
+                offset += written
+        except OSError as exc:
+            # Windows may report a closed FFmpeg pipe as EINVAL instead of EPIPE.
+            if self._process.poll() is None:
+                raise
             message = self._process.stderr.read().decode("utf-8", "replace")
             self._process.stderr.close()
             self._process.wait()

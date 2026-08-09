@@ -1,5 +1,59 @@
 # Project2One
 
+## 高吞吐彩色视频模式
+
+对于不会裁剪、旋转或缩放画面的数字视频链路，可以使用彩色色块模式。它不再执行二维码检测，也不使用 Base45；每帧采用固定网格直接携带二进制 FEC symbol。每种颜色在帧首出现三次用于校准，帧内 CRC32 负责把误码帧转成丢帧，外层 GF(2) FEC 和最终 SHA-256 负责恢复及完整性验证。
+
+默认彩色模式是 1080p、30 FPS、8 像素色块、8 色（每格 3 bit）和 30% 冗余：
+
+```bash
+p2o encode project.p2o project-color.mp4 --mode color --video-bitrate 25M
+p2o decode project-color.mp4 recovered.p2o
+```
+
+解码默认使用 `--mode auto`，会自动区分 QR 和彩色网格。也可以显式指定 `p2o decode ... --mode color`。
+
+高吞吐 4K 配置：
+
+```bash
+p2o encode project.p2o project-color-4k.mp4 \
+  --mode color --size 3840x2160 --fps 30 \
+  --cell-size 8 --color-bits 3 --redundancy 0.3 \
+  --video-bitrate 80M
+```
+
+在本项目的 H.264 High/yuv420p 往返测试中，以上配置用 9.87 秒视频传输了 10,887,664 字节，296/296 个彩色帧通过 CRC，恢复文件 SHA-256 一致；有效载荷通量约 1.10 MB/s。按稳定态估算，1 GiB 对应约 16.2 分钟视频。实际结果取决于编码器、硬件、视频平台和是否发生二次转码。
+
+同一测试机上验证过的 4K60 高带宽配置为：
+
+```bash
+p2o encode project.p2o project-color-4k60.mp4 \
+  --mode color --size 3840x2160 --fps 60 \
+  --cell-size 8 --color-bits 3 --redundancy 0.3 \
+  --video-bitrate 160M
+```
+
+该配置用 4.93 秒视频传输相同的 10,887,664 字节，296/296 帧通过，恢复 SHA-256 一致，有效载荷通量约 2.21 MB/s；1 GiB 稳定态约 8.1 分钟。输出是 H.264 High Level 5.2、yuv420p，实测文件码率约 164 Mbps。编码和解码的墙钟时间仍取决于 CPU/GPU，且播放设备必须支持 4K60 H.264。
+
+不建议在有损 H.264 下把色块直接缩到 6 像素：本机 4K60/160 Mbps 压力测试虽然生成了 2.73 MB/s 的逻辑载荷，但仅 6/239 帧通过 CRC。若要使用更小色块，应改用 FFV1 等无损格式，或显著提高编码质量后重新做端到端验证。
+
+可以同时施加信息速率和视频码率约束：
+
+```bash
+p2o encode project.p2o project-limited.mp4 \
+  --mode color --size 3840x2160 --fps 30 \
+  --target-throughput 500K --video-bitrate 60M
+```
+
+- `--target-throughput`：期望的源数据字节/秒，程序据此选择 symbol 大小；超过当前网格容量时会拒绝并报告上限。
+- `--video-bitrate`：FFmpeg H.264 峰值码率，例如 `25M`、`80M`。码率过低会增加颜色误判，应在目标链路上做完整往返测试。
+- `--color-bits 2`：四色，每格 2 bit，容量较低但更抗有损压缩。
+- `--color-bits 3`：八色，每格 3 bit，容量提高 50%，适合高质量数字视频。
+- `--cell-size`：色块边长。减小边长会近似按面积提高容量，同时显著提高所需视频码率和对缩放的敏感度。
+- `--redundancy`：外层修复比例。稳定数字视频建议从 `0.3` 开始，经过不确定转码链路时应提高。
+
+彩色模式当前假定接收视频保持原始分辨率、完整画面和方向，适合文件传递、无缩放录屏或受控数字视频管线。摄像头拍屏、透视畸变、自动对焦、平台缩放或裁剪场景仍应使用 QR 模式；这些场景若要达到彩色模式的通量，需要后续增加定位标记、单应性校正和时钟同步。
+
 Project2One 将一个项目目录打包成可验证的单文件快照，并把该文件编码成可经摄像头、录屏或视频文件传输的动态二维码。接收端能够从乱序、重复和部分丢失的二维码帧中恢复原始文件，再安全还原目录。
 
 当前版本是可运行的 MVP，重点是端到端正确性和清晰的分层边界：

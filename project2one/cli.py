@@ -14,6 +14,7 @@ from .bundle import (
     restore_bundle,
     verify_bundle,
 )
+from .color_video import decode_color_video, encode_color_video, probe_color_video
 from .fec import DEFAULT_MAX_TRANSFER_BYTES
 from .errors import Project2OneError
 from .video import decode_video, encode_video
@@ -55,7 +56,7 @@ def _emit(value) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="p2o",
-        description="Verifiable project bundles transported through QR-code video.",
+        description="Verifiable project bundles transported through QR or color-grid video.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -79,23 +80,39 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("destination", type=Path)
     restore.add_argument("--max-output-size", type=_size, default=DEFAULT_MAX_RESTORE_BYTES)
 
-    encode = commands.add_parser("encode", help="encode a file as a QR-code video")
+    encode = commands.add_parser("encode", help="encode a file as a QR or color-grid video")
     encode.add_argument("input", type=Path)
     encode.add_argument("output", type=Path)
-    encode.add_argument("--symbol-size", type=int, default=192)
+    encode.add_argument("--mode", choices=("qr", "color"), default="qr")
+    encode.add_argument("--symbol-size", type=int)
     encode.add_argument("--block-symbols", type=int, default=32)
-    encode.add_argument("--redundancy", type=float, default=1.5)
-    encode.add_argument("--fps", type=float, default=8.0)
-    encode.add_argument("--size", type=_dimensions, default=(1280, 720), metavar="WIDTHxHEIGHT")
+    encode.add_argument("--redundancy", type=float)
+    encode.add_argument("--fps", type=float)
+    encode.add_argument("--size", type=_dimensions, metavar="WIDTHxHEIGHT")
     encode.add_argument("--grid", type=_grid, default=(1, 1), metavar="COLSxROWS")
     encode.add_argument("--hold", type=int, default=1)
     encode.add_argument("--qr-version", type=int, default=15)
     encode.add_argument("--correction", choices=("L", "M", "Q", "H"), default="Q")
+    encode.add_argument("--cell-size", type=int, help="color mode tile width/height in pixels")
+    encode.add_argument("--color-bits", type=int, choices=(2, 3))
+    encode.add_argument(
+        "--target-throughput",
+        type=_size,
+        metavar="BYTES_PER_SECOND",
+        help="cap color payload rate, for example 250K or 1M",
+    )
+    encode.add_argument(
+        "--video-bitrate",
+        help="FFmpeg H.264 peak bitrate constraint, for example 25M or 80M",
+    )
     encode.add_argument("--codec", default="auto")
 
-    decode = commands.add_parser("decode", help="recover a file from a QR-code video")
+    decode = commands.add_parser("decode", help="recover a file from a QR or color-grid video")
     decode.add_argument("video", type=Path)
     decode.add_argument("output", type=Path)
+    decode.add_argument("--mode", choices=("auto", "qr", "color"), default="auto")
+    decode.add_argument("--cell-size", type=int, help="optional color layout hint")
+    decode.add_argument("--color-bits", type=int, choices=(2, 3), help="optional color layout hint")
     decode.add_argument("--scan-every", type=int, default=1)
     decode.add_argument("--max-output-size", type=_size, default=DEFAULT_MAX_TRANSFER_BYTES)
     return parser
@@ -122,31 +139,83 @@ def run(arguments: argparse.Namespace) -> int:
             max_output_bytes=arguments.max_output_size,
         )
     elif arguments.command == "encode":
-        width, height = arguments.size
-        columns, rows = arguments.grid
-        result = encode_video(
-            arguments.input,
-            arguments.output,
-            symbol_size=arguments.symbol_size,
-            block_capacity=arguments.block_symbols,
-            redundancy=arguments.redundancy,
-            fps=arguments.fps,
-            width=width,
-            height=height,
-            rows=rows,
-            columns=columns,
-            hold=arguments.hold,
-            qr_version=arguments.qr_version,
-            correction=arguments.correction,
-            codec=arguments.codec,
-        )
+        if arguments.mode == "color":
+            width, height = arguments.size or (1920, 1080)
+            result = encode_color_video(
+                arguments.input,
+                arguments.output,
+                symbol_size=arguments.symbol_size,
+                block_capacity=arguments.block_symbols,
+                redundancy=0.3 if arguments.redundancy is None else arguments.redundancy,
+                fps=30.0 if arguments.fps is None else arguments.fps,
+                width=width,
+                height=height,
+                cell_size=8 if arguments.cell_size is None else arguments.cell_size,
+                color_bits=3 if arguments.color_bits is None else arguments.color_bits,
+                target_throughput=arguments.target_throughput,
+                video_bitrate=arguments.video_bitrate,
+                codec=arguments.codec,
+            )
+        else:
+            if any(
+                value is not None
+                for value in (
+                    arguments.cell_size,
+                    arguments.color_bits,
+                    arguments.target_throughput,
+                    arguments.video_bitrate,
+                )
+            ):
+                raise Project2OneError(
+                    "--cell-size, --color-bits, --target-throughput, and "
+                    "--video-bitrate require --mode color"
+                )
+            width, height = arguments.size or (1280, 720)
+            columns, rows = arguments.grid
+            result = encode_video(
+                arguments.input,
+                arguments.output,
+                symbol_size=192 if arguments.symbol_size is None else arguments.symbol_size,
+                block_capacity=arguments.block_symbols,
+                redundancy=1.5 if arguments.redundancy is None else arguments.redundancy,
+                fps=8.0 if arguments.fps is None else arguments.fps,
+                width=width,
+                height=height,
+                rows=rows,
+                columns=columns,
+                hold=arguments.hold,
+                qr_version=arguments.qr_version,
+                correction=arguments.correction,
+                codec=arguments.codec,
+            )
     elif arguments.command == "decode":
-        result = decode_video(
-            arguments.video,
-            arguments.output,
-            scan_every=arguments.scan_every,
-            max_output_bytes=arguments.max_output_size,
-        )
+        mode = arguments.mode
+        if mode == "auto":
+            mode = (
+                "color"
+                if probe_color_video(
+                    arguments.video,
+                    cell_size=arguments.cell_size,
+                    color_bits=arguments.color_bits,
+                )
+                else "qr"
+            )
+        if mode == "color":
+            result = decode_color_video(
+                arguments.video,
+                arguments.output,
+                scan_every=arguments.scan_every,
+                max_output_bytes=arguments.max_output_size,
+                cell_size=arguments.cell_size,
+                color_bits=arguments.color_bits,
+            )
+        else:
+            result = decode_video(
+                arguments.video,
+                arguments.output,
+                scan_every=arguments.scan_every,
+                max_output_bytes=arguments.max_output_size,
+            )
     else:  # pragma: no cover - argparse guarantees a command
         raise AssertionError(arguments.command)
     _emit(result)
