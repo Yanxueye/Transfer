@@ -1,0 +1,22 @@
+RepoBeam includes the self-contained cimbar-bigfile optical sender.
+
+cimbar-bigfile
+Copyright (c) 2026 peipei
+License: MIT
+Source: https://github.com/peipei-labs/cimbar-bigfile
+
+The sender embeds libcimbar WebAssembly.
+License: Mozilla Public License 2.0
+Source corresponding to the embedded v0.6.4 binary:
+https://github.com/sz3/libcimbar/tree/v0.6.4
+
+The sender's libcimbar binary embeds Wirehair fountain coding.
+Copyright (c) 2018 Christopher A. Taylor
+License: BSD 3-Clause
+Source: https://github.com/catid/wirehair
+
+CameraFileCopy/CFC is a separately installed Android receiver and is not
+redistributed by RepoBeam.
+Source: https://github.com/sz3/cfc
+License: MIT
+
