@@ -3,20 +3,20 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "project2one"
-version = "0.2.0"
-description = "Pack a project into a verifiable bundle and transport it through QR or color-grid video."
-readme = "README.md"
+name = "repobeam"
+version = "0.1.0"
+description = "Transfer Git repositories offline through a screen and phone camera."
+readme = "REPOBEAM.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "Project2One contributors" }]
-dependencies = [
-  "numpy>=1.24",
-  "opencv-python>=4.8",
-]
+authors = [{ name = "RepoBeam contributors" }]
+dependencies = []
 
 [project.scripts]
-p2o = "project2one.cli:main"
+repobeam = "repobeam.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["project2one*"]
+include = ["repobeam*"]
+
+[tool.setuptools.package-data]
+repobeam = ["assets/*"]
